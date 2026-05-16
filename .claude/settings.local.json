@@ -1,0 +1,9 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(pip install *)",
+      "Bash(timeout 20 python humanoid/scripts/h1sim2sim.py --load_model /home/ljp/humanoid-gym-main/logs/H1_ppo/exported/policies/h1_policy_jit.pt)",
+      "Bash(timeout 25 python humanoid/scripts/h1sim2sim.py --load_model /home/ljp/humanoid-gym-main/logs/H1_ppo/exported/policies/h1_policy_jit.pt)"
+    ]
+  }
+}
