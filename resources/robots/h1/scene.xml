@@ -1,5 +1,5 @@
 <mujoco model="h1 scene">
-  <include file="h1.xml"/>
+  <include file="mjcf/h1.xml"/>
 
   <statistic center="1.0 0.7 1.0" extent="0.8"/>
 
