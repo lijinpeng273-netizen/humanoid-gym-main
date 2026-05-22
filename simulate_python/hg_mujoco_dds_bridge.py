@@ -254,45 +254,7 @@ def main():
     while viewer.is_running() and running:
         step_start = time.perf_counter()
 
-        locker.acquire()
-
-        # 弹性绳
-        if ENABLE_ELASTIC_BAND and elastic_band is not None and elastic_band.enable:
-            mj_data.xfrc_applied[band_attached_link, :3] = elastic_band.Advance(
-                mj_data.qpos[:3], mj_data.qvel[:3]
-            )
-
-        # ── 物理步进 ───────────────────────────────────────────────
-        for _ in range(DECIMATION):
-            # 计算 PD 扭矩
-            if _lowcmd_received:
-                # 外部控制：使用 lowcmd 中的 PD 目标
-                with _cmd_lock:
-                    q_des_20 = _last_q_des.copy()
-                    kp_20 = _last_kp.copy()
-                    kd_20 = _last_kd.copy()
-                for h1_i in range(HG_NUM_ACTION):
-                    dds_i = H1_ACT_TO_DDS[h1_i]
-                    err = q_des_20[dds_i] - mj_data.qpos[QPOS_ADRS[h1_i]]
-                    dq = mj_data.qvel[QVEL_ADRS[h1_i]]
-                    mj_data.ctrl[h1_i] = kp_20[dds_i] * err - kd_20[dds_i] * dq
-            else:
-                # 默认 PD hold：使用训练完整 Kp（无缩放），确保机器人稳定站立
-                # 【为什么不用 HG_KP_SCALE】初始阶段机器人必须可靠站立，
-                # 等控制器连接后再由 lowcmd 中的 Kp 决定控制刚度。
-                for h1_i in range(HG_NUM_ACTION):
-                    err = HG_DEFAULT_DOF_POS[h1_i] - mj_data.qpos[QPOS_ADRS[h1_i]]
-                    dq = mj_data.qvel[QVEL_ADRS[h1_i]]
-                    mj_data.ctrl[h1_i] = HG_KPS[h1_i] * err - HG_KDS[h1_i] * dq
-
-            mujoco.mj_step(mj_model, mj_data)
-
-        locker.release()
-
-        # 同步可视化（通知渲染线程有新帧可渲染）
-        viewer.sync()
-
-        # ── 发布 lowstate（100Hz） ────────────────────────────────
+        # ── 发布 lowstate（100Hz，在物理步进之前） ─────────────────
         # 前 _initial_steps 步不发布，让机器人充分稳定
         if step_count >= _initial_steps:
             now = time.perf_counter()
@@ -305,6 +267,46 @@ def main():
                 if not _initialized:
                     _initialized = True
                     print(f"[HGBridge] 开始发布 lowstate (z={mj_data.qpos[2]:.3f})")
+
+        locker.acquire()
+
+        # 弹性绳
+        if ENABLE_ELASTIC_BAND and elastic_band is not None and elastic_band.enable:
+            mj_data.xfrc_applied[band_attached_link, :3] = elastic_band.Advance(
+                mj_data.qpos[:3], mj_data.qvel[:3]
+            )
+
+        # ── 物理步进 ───────────────────────────────────────────────
+        # 每个 decimation block 只读一次 lowcmd，10 个子步共用同一组
+        # q_des/kp/kd，与 sim2sim 的 _pd_control() 行为一致。
+        if _lowcmd_received:
+            with _cmd_lock:
+                q_des_20 = _last_q_des.copy()
+                kp_20 = _last_kp.copy()
+                kd_20 = _last_kd.copy()
+            use_external_cmd = True
+        else:
+            use_external_cmd = False
+
+        for _ in range(DECIMATION):
+            if use_external_cmd:
+                for h1_i in range(HG_NUM_ACTION):
+                    dds_i = H1_ACT_TO_DDS[h1_i]
+                    err = q_des_20[dds_i] - mj_data.qpos[QPOS_ADRS[h1_i]]
+                    dq = mj_data.qvel[QVEL_ADRS[h1_i]]
+                    mj_data.ctrl[h1_i] = kp_20[dds_i] * err - kd_20[dds_i] * dq
+            else:
+                for h1_i in range(HG_NUM_ACTION):
+                    err = HG_DEFAULT_DOF_POS[h1_i] - mj_data.qpos[QPOS_ADRS[h1_i]]
+                    dq = mj_data.qvel[QVEL_ADRS[h1_i]]
+                    mj_data.ctrl[h1_i] = HG_KPS[h1_i] * err - HG_KDS[h1_i] * dq
+
+            mujoco.mj_step(mj_model, mj_data)
+
+        locker.release()
+
+        # 同步可视化（通知渲染线程有新帧可渲染）
+        viewer.sync()
 
         # 状态打印
         if step_count % 500 == 0:
